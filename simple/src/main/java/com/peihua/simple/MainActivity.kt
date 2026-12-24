@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,7 +31,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -93,12 +97,32 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    val launchMultipleImage = registerForActivityResult(PhotoMultipleVisualMedia(3)) {
+    val launchMultipleImage = registerForActivityResult(PhotoMultipleVisualMedia(MAX_MULTI_SELECT)) {
         Log.d("MainActivity", "launchMultipleImage>>>Uri=$it")
         if (it.isNonEmpty()) {
-            selectUrisState.value = it
+            accumulateSelected(it)
             launchCrop.launch(cropPhotoRequest)
         }
+    }
+
+    private fun uriKey(uri: Uri): String = uri.toString()
+
+    private fun accumulateSelected(newUris: List<Uri>) {
+        val existing = selectUrisState.value
+        val merged = LinkedHashMap<String, Uri>().apply {
+            existing.forEach { put(uriKey(it), it) }
+            newUris.forEach { put(uriKey(it), it) }
+        }
+        val capped = merged.values.take(MAX_MULTI_SELECT)
+        val cappedKeys = capped.mapTo(HashSet()) { uriKey(it) }
+        val removed = existing.filter { uriKey(it) !in cappedKeys }
+        if (removed.isNotEmpty()) {
+            contentResolver.releasePersistableUriPermission(
+                removed.first(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        selectUrisState.value = capped
     }
     val launchImage = registerForActivityResult(PhotoVisualMedia()) {
         Log.d("MainActivity", "launchImage>>>Uri=$it")
@@ -267,21 +291,50 @@ class MainActivity : ComponentActivity() {
     @Composable
     fun ListViewComposable(uris: List<Uri>?) {
         Column {
-            Text(text = "选择图片列表", color = Color.White, fontSize = 20.sp)
+            Text(
+                text = "选择图片列表（${uris?.size ?: 0}/$MAX_MULTI_SELECT，点头像右上角 × 删除）",
+                color = Color.White,
+                fontSize = 20.sp
+            )
             FlowRow(
                 modifier = Modifier.padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                uris?.forEach {
-                    Image(
-                        painter = rememberAsyncImagePainter(it),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(100.dp)
-                            .aspectRatio(1f)
-                    )
+                uris?.forEach { uri ->
+                    Box {
+                        Image(
+                            painter = rememberAsyncImagePainter(uri),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(100.dp)
+                                .aspectRatio(1f)
+                        )
+                        Text(
+                            text = "×",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .background(Color(0x99000000), CircleShape)
+                                .size(26.dp)
+                                .clickable { removeSelected(uri) },
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private fun removeSelected(uri: Uri) {
+        selectUrisState.value = selectUrisState.value.filter { uriKey(it) != uriKey(uri) }
+        try {
+            contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Throwable) {
         }
     }
 
@@ -334,11 +387,17 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier.clickable {
                 launchImage.launch(singleSelectPhotoRequest.build())
             })
+        val selectedCount = selectUrisState.value.size
+        val remaining = MAX_MULTI_SELECT - selectedCount
         Text(
-            text = "多选相册",
+            text = if (selectedCount == 0) "多选相册" else "多选相册（已选${selectedCount}，还可选$remaining）",
             color = Color.White,
             fontSize = 20.sp,
             modifier = Modifier.clickable {
+                if (remaining <= 0) {
+                    showToast("最多选择${MAX_MULTI_SELECT}张，请先删除部分图片")
+                    return@clickable
+                }
                 launchMultipleImage.launch(
                     multiSelectPhotoRequest
                         .setSelectedUris(selectUrisState.value.toArrayList())
@@ -399,6 +458,10 @@ class MainActivity : ComponentActivity() {
 
     fun showToast(text: String) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        const val MAX_MULTI_SELECT = 10
     }
 }
 

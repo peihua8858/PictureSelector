@@ -2,17 +2,17 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+//    id 'org.jetbrains.kotlin.android'
 }
 
 android {
     namespace 'com.peihua.simple'
-    compileSdk 34
-
+    compileSdk 37
     defaultConfig {
         applicationId "com.peihua.simple"
         minSdk 24
-        targetSdk 33
+        targetSdk 36
         versionCode 1
         versionName "1.0"
 
