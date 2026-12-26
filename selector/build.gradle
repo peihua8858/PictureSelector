@@ -8,7 +8,7 @@ android {
     namespace 'com.peihua.photopicker'
     defaultConfig {
         minSdkVersion 21
-        targetSdkVersion 36
+        targetSdkVersion 37
         versionCode cfgs.versionCode
         versionName cfgs.versionName
 
@@ -91,7 +91,7 @@ afterEvaluate {
                 from components.findByName('release')
                 groupId = 'com.github.peihua8858'
                 artifactId = 'PictureSelector'
-                version = '4.0.0'
+                version = '4.0.8'
             }
         }
     }
