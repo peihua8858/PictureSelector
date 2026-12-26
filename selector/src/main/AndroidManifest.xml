@@ -18,6 +18,12 @@
             android:label="@string/picker_app_label"
             android:theme="@style/PickerMaterialTheme" />
         <activity
+            android:name="com.peihua.selector.photos.EmbeddedPhotoPickerHostActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@style/PickerMaterialTheme" />
+        <activity
             android:name="com.peihua.selector.crop.UCropActivity"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:excludeFromRecents="true"

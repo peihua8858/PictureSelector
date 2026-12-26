@@ -11,52 +11,91 @@ import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.Companion.EXTRA_SYSTEM_FALLBACK_PICK_IMAGES_MAX
 import androidx.annotation.CallSuper
 import com.peihua.selector.data.Selection
+import com.peihua.selector.photos.EmbeddedPhotoPickerHostActivity
 import com.peihua.selector.result.PhotoVisualMediaRequest
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.ACTION_SYSTEM_FALLBACK_PICK_IMAGES
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.getVisualMimeType
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isGmsPickerAvailable
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isSystemFallbackPickerAvailable
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isSystemPickerAvailable
+import com.peihua.selector.selection.SelectedMediaStore
+import com.peihua.selector.util.EmbeddedPhotoPickerCompat
 import com.peihua.selector.util.getClipDataUris
 
+/**
+ * 多选合约：对宿主统一返回"最终完整、去重、不超限"的选择集合。
+ *
+ * 一档（嵌入式可选设备）拉起带勾选回显的宿主 Activity，其返回即净完整集合，直接透传；
+ * 其余设备拉起系统选择器（每次无状态），按剩余名额收紧其上限，返回后在库内与
+ * [PhotoVisualMediaRequest.selectedUris] 去重合并。名额用尽时同步返回原集合不弹窗。
+ *
+ * @param autoMerge 关闭后行为退回旧版：直接返回本轮选择结果，由宿主自行合并。
+ */
 class PhotoMultipleVisualMedia(
-    private val maxItems: Int = getMaxItems()
+    private val maxItems: Int = getMaxItems(),
+    private val autoMerge: Boolean = true
 ) : ActivityResultContract<PhotoVisualMediaRequest, List<@JvmSuppressWildcards Uri>>() {
 
     init {
         require(maxItems > 1) { "Max items must be higher than 1" }
     }
 
+    private var previousSelection: List<Uri> = emptyList()
+    private var appliedTotal: Int = maxItems
+
+    private fun resolveTotal(input: PhotoVisualMediaRequest): Int {
+        var total = input.maxItems
+        if (total <= 0) total = maxItems
+        require(total > 0) { "Max items must be higher than 0" }
+        return total
+    }
+
     @CallSuper
     @SuppressLint("NewApi", "ClassVerificationFailure")
     override fun createIntent(context: Context, input: PhotoVisualMediaRequest): Intent {
-        var maxItems = input.maxItems
-        if (maxItems <= 0) {
-            maxItems = this.maxItems
-        }
-        require(maxItems > 0) { "Max items must be higher than 0" }
+        val total = resolveTotal(input)
+        appliedTotal = total
+        previousSelection = input.selectedUris.toList()
+        // 非嵌入式选择器看不到已有选择，用剩余名额做硬约束；嵌入式按总数（含预选）
+        val remaining = (total - previousSelection.size).coerceAtLeast(1)
 
-        return if (isSystemPickerAvailable()) {
+        return if (EmbeddedPhotoPickerCompat.isAvailable()) {
+            // 一档：嵌入式选择器，支持 setPreSelectedUris 勾选回显
+            Intent(context, EmbeddedPhotoPickerHostActivity::class.java).apply {
+                putExtra(EmbeddedPhotoPickerHostActivity.EXTRA_MAX_ITEMS, total)
+                putExtra(
+                    PhotoVisualMedia.EXTRA_SELECTED_PICK_IMAGES,
+                    input.selectedUris
+                )
+                val mimeTypes = input.mediaType.mimeTypes
+                if (mimeTypes.isNotEmpty()) {
+                    putExtra(
+                        EmbeddedPhotoPickerHostActivity.EXTRA_MIME_TYPES,
+                        mimeTypes
+                    )
+                }
+            }
+        } else if (isSystemPickerAvailable()) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply {
                 type = getVisualMimeType(input.mediaType)
-                require(maxItems <= MediaStore.getPickImagesMaxLimit()) {
+                require(total <= MediaStore.getPickImagesMaxLimit()) {
                     "Max items must be less or equals MediaStore.getPickImagesMaxLimit()"
                 }
 
-                putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, maxItems)
+                putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, remaining)
             }
         } else if (isSystemFallbackPickerAvailable(context)) {
             val fallbackPicker = checkNotNull(PhotoVisualMedia.getSystemFallbackPicker(context)).activityInfo
             Intent(PickVisualMedia.ACTION_SYSTEM_FALLBACK_PICK_IMAGES).apply {
                 setClassName(fallbackPicker.applicationInfo.packageName, fallbackPicker.name)
                 type = getVisualMimeType(input.mediaType)
-                putExtra(EXTRA_SYSTEM_FALLBACK_PICK_IMAGES_MAX, maxItems)
+                putExtra(EXTRA_SYSTEM_FALLBACK_PICK_IMAGES_MAX, remaining)
             }
         } else if (isGmsPickerAvailable(context)) {
             val gmsPicker = checkNotNull(PhotoVisualMedia.getGmsPicker(context)).activityInfo
             Intent(PhotoVisualMedia.GMS_ACTION_PICK_IMAGES).apply {
                 setClassName(gmsPicker.applicationInfo.packageName, gmsPicker.name)
-                putExtra(PhotoVisualMedia.GMS_EXTRA_PICK_IMAGES_MAX, maxItems)
+                putExtra(PhotoVisualMedia.GMS_EXTRA_PICK_IMAGES_MAX, remaining)
             }
         } else {
             // For older devices running KitKat and higher and devices running Android 12
@@ -68,7 +107,7 @@ class PhotoMultipleVisualMedia(
 
                 if (type == null) {
                     // ACTION_OPEN_DOCUMENT requires to set this parameter when launching the
-                    // intent with multiple mime types
+                    // intent to launch with multiple mime types
                     type = "*/*"
                     putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
                 }
@@ -80,12 +119,33 @@ class PhotoMultipleVisualMedia(
     override fun getSynchronousResult(
         context: Context,
         input: PhotoVisualMediaRequest
-    ): SynchronousResult<List<@JvmSuppressWildcards Uri>>? = null
+    ): SynchronousResult<List<@JvmSuppressWildcards Uri>>? {
+        val total = resolveTotal(input)
+        appliedTotal = total
+        previousSelection = input.selectedUris.toList()
+        return if (autoMerge && previousSelection.size >= total) {
+            // 名额已满：不弹选择器，原样同步返回
+            SynchronousResult(previousSelection)
+        } else {
+            null
+        }
+    }
 
     final override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
-        return intent.takeIf {
-            resultCode == Activity.RESULT_OK
-        }?.getClipDataUris() ?: emptyList()
+        if (resultCode != Activity.RESULT_OK || intent == null) return emptyList()
+        @Suppress("DEPRECATION")
+        val fullSelection = intent.getParcelableArrayListExtra<Uri>(
+            PhotoVisualMedia.EXTRA_SELECTED_PICK_IMAGES
+        )
+        if (fullSelection != null) {
+            // 一档嵌入式宿主页返回的就是最终完整集合，透传
+            return fullSelection
+        }
+        val picked = intent.getClipDataUris()
+        if (!autoMerge || previousSelection.isEmpty()) return picked
+        val store = SelectedMediaStore(appliedTotal)
+        store.replaceAll(previousSelection)
+        return store.merge(picked).merged
     }
 
     internal companion object {

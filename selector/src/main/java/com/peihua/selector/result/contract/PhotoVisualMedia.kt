@@ -192,6 +192,26 @@ open class PhotoVisualMedia : ActivityResultContract<PhotoVisualMediaRequest, Ur
         }
 
 
+        /**
+         * 宿主是否具备读取系统图库的权限（33+ 走 READ_MEDIA_*，更低版本走 READ_EXTERNAL_STORAGE）。
+         * 无权限时自定义 UI 查不到任何媒体，应改用零权限的系统选择器链。
+         */
+        @JvmStatic
+        fun hasMediaReadPermission(context: Context): Boolean {
+            val pm = context.packageManager
+            val pkg = context.packageName
+            return if (Build.VERSION.SDK_INT >= 33) {
+                pm.checkPermission("android.permission.READ_MEDIA_IMAGES", pkg) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        pm.checkPermission("android.permission.READ_MEDIA_VIDEO", pkg) ==
+                        PackageManager.PERMISSION_GRANTED
+            } else {
+                pm.checkPermission(
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE, pkg
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+
         internal fun createCustomIntent(context: Context, input: PhotoVisualMediaRequest): Intent {
             return Intent(context, PhotoPickerActivity::class.java).apply {
                 putExtra(EXTRA_SELECTED_PICK_IMAGES,input.selectedUris)
@@ -268,7 +288,9 @@ open class PhotoVisualMedia : ActivityResultContract<PhotoVisualMediaRequest, Ur
     @CallSuper
     override fun createIntent(context: Context, input: PhotoVisualMediaRequest): Intent {
         // Check if Photo Picker is available on the device
-        return if (input.isForceCustomUi || input.mediaType is MultipleMimeType) {
+        return if ((input.isForceCustomUi || input.mediaType is MultipleMimeType) &&
+            hasMediaReadPermission(context)
+        ) {
             createCustomIntent(context, input)
         }else if (isSystemPickerAvailable()) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply {

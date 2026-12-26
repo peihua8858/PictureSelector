@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import com.peihua.selector.selection.SelectedMediaStore
+import com.peihua.selector.util.EmbeddedPhotoPickerCompat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -100,34 +102,23 @@ class MainActivity : ComponentActivity() {
     val launchMultipleImage = registerForActivityResult(PhotoMultipleVisualMedia(MAX_MULTI_SELECT)) {
         Log.d("MainActivity", "launchMultipleImage>>>Uri=$it")
         if (it.isNonEmpty()) {
-            accumulateSelected(it)
+            applyPickerResult(it)
             launchCrop.launch(cropPhotoRequest)
         }
     }
 
-    private fun uriKey(uri: Uri): String = uri.toString()
+    private val selectedStore = SelectedMediaStore(MAX_MULTI_SELECT)
 
-    private fun accumulateSelected(newUris: List<Uri>) {
-        val existing = selectUrisState.value
-        val merged = LinkedHashMap<String, Uri>().apply {
-            existing.forEach { put(uriKey(it), it) }
-            newUris.forEach { put(uriKey(it), it) }
-        }
-        val capped = merged.values.take(MAX_MULTI_SELECT)
-        val cappedKeys = capped.mapTo(HashSet()) { uriKey(it) }
-        val removed = existing.filter { uriKey(it) !in cappedKeys }
-        if (removed.isNotEmpty()) {
-            contentResolver.releasePersistableUriPermission(
-                removed.first(),
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        }
-        selectUrisState.value = capped
+    private fun applyPickerResult(finalSelection: List<Uri>) {
+        // 库内已完成判档/名额收紧/去重合并，这里收到的就是最终完整集合
+        selectedStore.replaceAll(finalSelection)
+        selectUrisState.value = selectedStore.uris
     }
     val launchImage = registerForActivityResult(PhotoVisualMedia()) {
         Log.d("MainActivity", "launchImage>>>Uri=$it")
         if (it != null) {
-            selectUrisState.value = arrayListOf(it)
+            selectedStore.replaceAll(listOf(it))
+            selectUrisState.value = selectedStore.uris
             viewModel.state.postValue(it)
             launchCrop.launch(cropPhotoRequest)
         }
@@ -141,7 +132,8 @@ class MainActivity : ComponentActivity() {
                 data ?: getClipDataUris().firstOrNull()
             } ?: outputUri
             Log.d("MainActivity", "launchCamera>>>Uri=$uri")
-            selectUrisState.value = arrayListOf(uri)
+            selectedStore.replaceAll(listOf(uri))
+            selectUrisState.value = selectedStore.uris
             viewModel.state.postValue(uri)
             launchCrop.launch(cropPhotoRequest)
         }
@@ -328,14 +320,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun removeSelected(uri: Uri) {
-        selectUrisState.value = selectUrisState.value.filter { uriKey(it) != uriKey(uri) }
-        try {
-            contentResolver.releasePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (_: Throwable) {
-        }
+        selectedStore.remove(uri)
+        selectUrisState.value = selectedStore.uris
+        SelectedMediaStore.releaseReadPermissions(this, listOf(uri))
     }
 
     @OptIn(ExperimentalLayoutApi::class)
@@ -389,8 +376,9 @@ class MainActivity : ComponentActivity() {
             })
         val selectedCount = selectUrisState.value.size
         val remaining = MAX_MULTI_SELECT - selectedCount
+        val pickerMode = if (EmbeddedPhotoPickerCompat.isAvailable()) "嵌入式·勾选回显" else "系统选择器·托盘合并"
         Text(
-            text = if (selectedCount == 0) "多选相册" else "多选相册（已选${selectedCount}，还可选$remaining）",
+            text = if (selectedCount == 0) "多选相册（$pickerMode）" else "多选相册（$pickerMode，已选${selectedCount}，还可选$remaining）",
             color = Color.White,
             fontSize = 20.sp,
             modifier = Modifier.clickable {
