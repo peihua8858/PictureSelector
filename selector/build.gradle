@@ -37,6 +37,13 @@ android {
     lintOptions {
         abortOnError false
     }
+    publishing {
+        singleVariant("release") {
+            // if you don't want sources/javadoc, remove these lines
+            withSourcesJar()
+//            withJavadocJar()
+        }
+    }
 }
 
 dependencies {
@@ -83,6 +90,8 @@ tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
         })
     }
 }
+group = 'com.github.peihua8858'
+version = '4.0.8'
 afterEvaluate {
     publishing {
         publications {
@@ -91,7 +100,7 @@ afterEvaluate {
                 from components.findByName('release')
                 groupId = 'com.github.peihua8858'
                 artifactId = 'PictureSelector'
-                version = '4.0.8'
+                version = version
             }
         }
     }

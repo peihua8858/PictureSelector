@@ -1,6 +1,10 @@
 before_install:
   - sdk install java 21-open
   - sdk use java 21-open
-
+  - yes | sdkmanager --sdk_root=/home/jitpack/.android "platforms;android-37" || true
+  - ls /home/jitpack/.android/platforms
+  - >
+    [ -d /home/jitpack/.android/platforms/android-37 ] ||
+    ln -s android-37.0 /home/jitpack/.android/platforms/android-37
 jdk:
   - openjdk21
