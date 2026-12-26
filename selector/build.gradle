@@ -5,6 +5,7 @@ apply plugin: 'org.jetbrains.kotlin.plugin.parcelize'
 apply plugin: 'maven-publish'
 android {
     compileSdk 37
+    compileSdkMinor 0
     namespace 'com.peihua.photopicker'
     defaultConfig {
         minSdkVersion 21
