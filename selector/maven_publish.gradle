@@ -1,0 +1,99 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+apply plugin: 'maven-publish'
+def isRelease = false
+def mavenUrl = "http://1.1.1.1:8989/repository/globalegrow/"
+def mavenUrlSnapshot = "http://1.1.1.1:8989/repository/globalegrow-snapshot/"
+def mavenUserName = "longxl"
+def mavenPwd = "longxl123"
+def sdkVersionName = isRelease ? version : version + "-SNAPSHOT"
+publishing {
+    publications {
+        service(MavenPublication) {
+            afterEvaluate {
+                from components.findByName('release')
+                groupId = 'com.github.peihua8858'
+                artifactId = 'PictureSelector'
+                version = sdkVersionName
+            }
+        }
+    }
+
+    repositories {
+        maven {
+            name = "Snapshot"
+            url = mavenUrlSnapshot
+            credentials {
+                username = mavenUserName
+                password = mavenPwd
+            }
+        }
+        maven {
+            name = "Release"
+            url = mavenUrl
+            credentials {
+                username = mavenUserName
+                password = mavenPwd
+            }
+        }
+        maven {
+            name = "mavenLocalFile"
+            url = uri(new File(rootDir,"../../mavenLocal"))
+        }
+    }
+}
+//task deleteBuild(type: Delete) {
+//    println "deleteBuild()"
+//    def buildDir = project.buildDir.absolutePath
+//    delete buildDir
+//}
+task deleteLocalFile(type: Delete) {
+    println "deleteLocalFile()"
+//    def buildDir = localFile
+//    delete buildDir
+}
+// clean、deleteLocalFile 必须真正先于编译链
+tasks.matching {
+    it.name in ['assemble', 'assembleDebug', 'assembleRelease',
+                'bundleReleaseAar', 'bundleDebugAar']
+}.configureEach {
+    it.mustRunAfter 'clean', 'deleteLocalFile'
+}
+
+//// 写 plugin_libs 必须等：目录已删干净 + 制品已产出
+//tasks.named('publishServicePublicationToMavenLocalFileRepository') {
+//    it.mustRunAfter 'deleteLocalFile', 'assembleRelease'
+//}
+//
+//// 写 plugin_libs 必须等：目录已删干净 + 制品已产出
+//tasks.named('publishServicePublicationToReleaseRepository') {
+//    it.mustRunAfter 'deleteLocalFile', 'assembleRelease'
+//}
+//selector.assembleRelease.mustRunAfter ':selector:clean'
+publishServicePublicationToSnapshotRepository.mustRunAfter ':selector:assemble'
+task publishSnapshotToMaven(dependsOn: [
+        ':selector:clean',// 0
+        'deleteLocalFile',// 1
+        ':selector:assemble',// 1
+        'publishServicePublicationToSnapshotRepository' //2
+], group: 'publish-group') {
+    println "publishSnapshotToMaven()"
+}
+publishServicePublicationToReleaseRepository.mustRunAfter ':selector:assemble'
+task publishReleaseToMaven(dependsOn: [
+        ':selector:clean',// 0
+        'deleteLocalFile',// 1
+        ':selector:assemble',// 1
+        'publishServicePublicationToReleaseRepository' //2
+], group: 'publish-group') {
+    println "publishReleaseToMaven()"
+}
+
+publishServicePublicationToMavenLocalFileRepository.mustRunAfter 'assemble'
+task publishToMavenLocalFile(dependsOn: [
+        'clean',// 0
+        'deleteLocalFile',// 1
+        ':selector:assemble',// 2
+        'publishServicePublicationToMavenLocalFileRepository' //3
+], group: 'publish-group') {
+    println "publishToMavenLocalFile()"
+}

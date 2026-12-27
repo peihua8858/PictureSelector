@@ -27,7 +27,8 @@ import com.peihua.selector.util.getClipDataUris
  *
  * 一档（嵌入式可选设备）拉起带勾选回显的宿主 Activity，其返回即净完整集合，直接透传；
  * 其余设备拉起系统选择器（每次无状态），按剩余名额收紧其上限，返回后在库内与
- * [PhotoVisualMediaRequest.selectedUris] 去重合并。名额用尽时同步返回原集合不弹窗。
+ * [PhotoVisualMediaRequest.selectedUris] 去重合并。名额用尽时任何模式都同步返回不弹窗
+ * （autoMerge 开返回原集合，关返回空集合）。
  *
  * @param autoMerge 关闭后行为退回旧版：直接返回本轮选择结果，由宿主自行合并。
  */
@@ -42,6 +43,29 @@ class PhotoMultipleVisualMedia(
 
     private var previousSelection: List<Uri> = emptyList()
     private var appliedTotal: Int = maxItems
+
+    /**
+     * 本轮合并诊断（回调内、本次 launch 后读取有效；取消/非法结果时为 null）。
+     * 33 等系统选择器看不到已有选择，重复再选会占名额但净增 0，
+     * 宿主用 [duplicatesDropped] 明确提示，避免"名额用满却没选满"的困惑。
+     */
+    data class MergeReport(
+        val finalCount: Int,
+        val duplicatesDropped: Int,
+        val evicted: Int,
+        val remainingSlots: Int
+    )
+
+    var lastMergeReport: MergeReport? = null
+        private set
+
+    private fun reportOf(finalCount: Int, duplicates: Int, evicted: Int) =
+        MergeReport(
+            finalCount = finalCount,
+            duplicatesDropped = duplicates,
+            evicted = evicted,
+            remainingSlots = (appliedTotal - finalCount).coerceAtLeast(0)
+        )
 
     private fun resolveTotal(input: PhotoVisualMediaRequest): Int {
         var total = input.maxItems
@@ -81,21 +105,28 @@ class PhotoMultipleVisualMedia(
                 require(total <= MediaStore.getPickImagesMaxLimit()) {
                     "Max items must be less or equals MediaStore.getPickImagesMaxLimit()"
                 }
-
-                putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, remaining)
+                // 多选下限是 2：传 1 会被选择器判非法参数并立即空结果返回；
+                // 只剩 1 个名额时不传上限，让选择器以默认的单选模式拉起
+                if (remaining > 1) {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, remaining)
+                }
             }
         } else if (isSystemFallbackPickerAvailable(context)) {
             val fallbackPicker = checkNotNull(PhotoVisualMedia.getSystemFallbackPicker(context)).activityInfo
             Intent(PickVisualMedia.ACTION_SYSTEM_FALLBACK_PICK_IMAGES).apply {
                 setClassName(fallbackPicker.applicationInfo.packageName, fallbackPicker.name)
                 type = getVisualMimeType(input.mediaType)
-                putExtra(EXTRA_SYSTEM_FALLBACK_PICK_IMAGES_MAX, remaining)
+                if (remaining > 1) {
+                    putExtra(EXTRA_SYSTEM_FALLBACK_PICK_IMAGES_MAX, remaining)
+                }
             }
         } else if (isGmsPickerAvailable(context)) {
             val gmsPicker = checkNotNull(PhotoVisualMedia.getGmsPicker(context)).activityInfo
             Intent(PhotoVisualMedia.GMS_ACTION_PICK_IMAGES).apply {
                 setClassName(gmsPicker.applicationInfo.packageName, gmsPicker.name)
-                putExtra(PhotoVisualMedia.GMS_EXTRA_PICK_IMAGES_MAX, remaining)
+                if (remaining > 1) {
+                    putExtra(PhotoVisualMedia.GMS_EXTRA_PICK_IMAGES_MAX, remaining)
+                }
             }
         } else {
             // For older devices running KitKat and higher and devices running Android 12
@@ -123,29 +154,49 @@ class PhotoMultipleVisualMedia(
         val total = resolveTotal(input)
         appliedTotal = total
         previousSelection = input.selectedUris.toList()
-        return if (autoMerge && previousSelection.size >= total) {
-            // 名额已满：不弹选择器，原样同步返回
-            SynchronousResult(previousSelection)
+        return if (previousSelection.size >= total) {
+            // 名额已满（remaining=0）：任何模式都不拉起选择器。
+            // autoMerge 开：同步返回既有完整集合；关：本轮无可选空间，返回空集合。
+            lastMergeReport =
+                if (autoMerge) MergeReport(previousSelection.size, 0, 0, 0) else null
+            SynchronousResult(if (autoMerge) previousSelection else emptyList())
         } else {
             null
         }
     }
 
     final override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
-        if (resultCode != Activity.RESULT_OK || intent == null) return emptyList()
+        if (resultCode != Activity.RESULT_OK || intent == null) {
+            lastMergeReport = null
+            return emptyList()
+        }
         @Suppress("DEPRECATION")
         val fullSelection = intent.getParcelableArrayListExtra<Uri>(
             PhotoVisualMedia.EXTRA_SELECTED_PICK_IMAGES
         )
         if (fullSelection != null) {
-            // 一档嵌入式宿主页返回的就是最终完整集合，透传
+            // 一档嵌入式宿主页返回的就是最终完整集合，透传（选框自带勾选回显，无重复占用问题）
+            lastMergeReport = reportOf(fullSelection.size, 0, 0)
             return fullSelection
         }
         val picked = intent.getClipDataUris()
-        if (!autoMerge || previousSelection.isEmpty()) return picked
+        if (!autoMerge) {
+            lastMergeReport = null
+            return picked
+        }
+        if (previousSelection.isEmpty()) {
+            lastMergeReport = reportOf(picked.size, 0, 0)
+            return picked
+        }
         val store = SelectedMediaStore(appliedTotal)
         store.replaceAll(previousSelection)
-        return store.merge(picked).merged
+        val result = store.merge(picked)
+        lastMergeReport = reportOf(
+            finalCount = result.merged.size,
+            duplicates = picked.size - result.added.size,
+            evicted = result.evicted.size
+        )
+        return result.merged
     }
 
     internal companion object {

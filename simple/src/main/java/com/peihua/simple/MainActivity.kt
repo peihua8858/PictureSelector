@@ -99,10 +99,21 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    val launchMultipleImage = registerForActivityResult(PhotoMultipleVisualMedia(MAX_MULTI_SELECT)) {
+    private val multipleImageContract = PhotoMultipleVisualMedia(MAX_MULTI_SELECT)
+
+    val launchMultipleImage = registerForActivityResult(multipleImageContract) {
         Log.d("MainActivity", "launchMultipleImage>>>Uri=$it")
         if (it.isNonEmpty()) {
             applyPickerResult(it)
+            multipleImageContract.lastMergeReport?.let { r ->
+                if (r.duplicatesDropped > 0) {
+                    Toast.makeText(
+                        this,
+                        "有 ${r.duplicatesDropped} 张是已选过的，已自动去重；当前已选 ${r.finalCount}/$MAX_MULTI_SELECT",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
             launchCrop.launch(cropPhotoRequest)
         }
     }

@@ -106,3 +106,4 @@ afterEvaluate {
         }
     }
 }
+apply from: 'maven_publish.gradle'
