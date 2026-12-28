@@ -39,8 +39,8 @@ import com.peihua.selector.util.EmbeddedPhotoPickerCompat
  * 嵌入式选择器宿主页（仅支持设备会路由到这里）。
  *
  * 外观复用原自定义网格页：半透明浮层 + 底部滑出面板 + 拖拽条 + 隐私文案，
- * 顶部为关闭 X + 居中的 Photos/Albums 胶囊 Tab（与原 PhotoPickerActivity 一致，
- * Tab 态无标题）；底部为"查看已选 / 添加(N)"按钮条。
+ * 顶部为关闭 X / 返回箭头（相册子页态切换）+ 居中的 Photos/Albums
+ * 胶囊 Tab（与原 PhotoPickerActivity 一致，Tab 态无标题）；底部为"查看已选 / 添加(N)"按钮条。
  * 中间是收起形态的嵌入式选框（仅网格与勾选），切 Tab 通过重建会话并淡入淡出实现。
  * "查看已选"覆盖层里点缩略图会通过 requestRevokeUriPermission 取消对应勾选。
  */
@@ -61,10 +61,11 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
     private var maxItems: Int = Int.MAX_VALUE
     private var mimeTypes: List<String>? = null
     private var currentLaunchTab = EmbeddedPhotoPickerCompat.TAB_IMAGES
-    private var lastAlbumResetAt = 0L
-    // 选框服务没有内部导航回调；Albums 页上一旦出现勾选/取消事件，
-    // 即可确定用户已进入相册子页（相册列表根页无可选条目）
+    // 选框服务没有内部导航回调且触摸被子 Surface 直接消费，宿主无法观测"是否进了
+    // 相册子页"；Albums 页上出现勾选/取消事件是唯一的确定性证据
     private var inAlbumDetail = false
+    // 上次导航键把 Albums 页复位（重建会话）的时刻：两秒内再按视为要退出整页
+    private var lastNavResetAt = 0L
     // 本次会话开场的预选集合：服务会对预选 URI 回显式重放 granted 回调，
     // 只有相对基线的净增减才是用户真实操作
     private var sessionBaseline: Set<String> = emptySet()
@@ -118,18 +119,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         toolbar = findViewById(R.id.toolbar)
         // 原页 Tab 态不显示标题（PhotoPickerActivity.updateCommonLayouts 传空串）
         toolbar.title = ""
-        toolbar.setNavigationOnClickListener {
-            if (overlay.visibility == View.VISIBLE) {
-                overlay.visibility = View.GONE
-            } else if (inAlbumDetail) {
-                // 相册子页：返回相册列表（选框无内部返回入口，重建会话复位）
-                inAlbumDetail = false
-                updateNavIcon()
-                restartWithTab(EmbeddedPhotoPickerCompat.TAB_ALBUMS)
-            } else {
-                sheetBehavior.state = BottomSheetBehavior.STATE_HIDDEN
-            }
-        }
+        toolbar.setNavigationOnClickListener { onNavigateUpRequested() }
         updateNavIcon()
 
         val tabLayout = findViewById<TabLayout>(R.id.tab_layout)
@@ -138,6 +128,11 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         attachDragToClose(findViewById(R.id.drag_bar), findViewById(R.id.privacy_text), toolbar, sheet)
         tabLayout.addTab(tabLayout.newTab().setText(R.string.picker_photos))
         tabLayout.addTab(tabLayout.newTab().setText(R.string.picker_albums))
+        // 暂时隐藏 Tab 入口，只保留 Photos 网格：选框内部的相册导航对宿主不可观测，
+        // 无返回回调、触摸也不经过宿主，"进子页变箭头/无选择返回/切 Tab 状态保留"
+        // 都无法可靠实现；Photos 单网格下勾选回显与关闭路径全部确定。
+        // 恢复相册入口时删除此行即可
+        tabLayout.visibility = View.GONE
         tabLayout.setSelectedTabIndicator(R.drawable.picker_tab_indicator)
         tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
@@ -153,6 +148,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
                 // 选框内部进了相册子页后没有返回入口，再点一次 Albums 复位到相册列表
                 if (tab.position == 1) {
                     inAlbumDetail = false
+                    lastNavResetAt = SystemClock.uptimeMillis()
                     updateNavIcon()
                     restartWithTab(EmbeddedPhotoPickerCompat.TAB_ALBUMS)
                 }
@@ -160,18 +156,9 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         })
 
         // 选框子 Surface 的内部导航（相册→子页）对宿主不可见，也无返回入口：
-        // Albums 页上返回键定义为"回到相册列表"，退出整页交给 X 或再按一次返回
+        // 导航键（箭头/返回键）统一语义——覆盖层收起 > 相册子页回列表 > 整页退出
         onBackPressedDispatcher.addCallback(this) {
-            if (currentLaunchTab == EmbeddedPhotoPickerCompat.TAB_ALBUMS &&
-                SystemClock.uptimeMillis() - lastAlbumResetAt >= DOUBLE_BACK_MS
-            ) {
-                lastAlbumResetAt = SystemClock.uptimeMillis()
-                inAlbumDetail = false
-                updateNavIcon()
-                restartWithTab(EmbeddedPhotoPickerCompat.TAB_ALBUMS)
-            } else {
-                finish()
-            }
+            onNavigateUpRequested()
         }
 
         addButton = findViewById(R.id.button_add)
@@ -210,7 +197,33 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 导航键统一处理：先收"查看已选"覆盖层；Photos 页收起面板退出整页。
+     *
+     * Albums 页上选框内部导航（点相册进子页）不可观测——触摸被子 Surface 直接消费，
+     * 宿主连 DOWN 都收不到，只能靠勾选事件确认子页。无勾选证据时无法区分
+     * "相册子页 / 相册列表根页"，一律先按"返回相册列表"处理（重建会话复位：
+     * 子页场景即回到上级，根页场景表现为一次重载）；[NAV_RESET_EXIT_MS] 内
+     * 再按一次视为要退出整页。
+     */
+    private fun onNavigateUpRequested() {
+        if (overlay.visibility == View.VISIBLE) {
+            overlay.visibility = View.GONE
+        } else if (currentLaunchTab == EmbeddedPhotoPickerCompat.TAB_ALBUMS &&
+            (inAlbumDetail || SystemClock.uptimeMillis() - lastNavResetAt > NAV_RESET_EXIT_MS)
+        ) {
+            inAlbumDetail = false
+            updateNavIcon()
+            lastNavResetAt = SystemClock.uptimeMillis()
+            restartWithTab(EmbeddedPhotoPickerCompat.TAB_ALBUMS)
+        } else {
+            sheetBehavior.state = BottomSheetBehavior.STATE_HIDDEN
+        }
+    }
+
     private fun updateNavIcon() {
+        // 无法观测选框内部导航：进入相册子页但还没勾选任何图片时图标仍是 X，
+        // 但按键行为不受影响（仍是"先返回相册列表"，见 onNavigateUpRequested）
         toolbar.setNavigationIcon(
             if (inAlbumDetail) R.drawable.picker_ic_arrow_back else R.drawable.picker_ic_close
         )
@@ -220,7 +233,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
     private fun switchTab(tab: Int) {
         if (tab == currentLaunchTab) return
         currentLaunchTab = tab
-        lastAlbumResetAt = 0L
+        lastNavResetAt = 0L
         inAlbumDetail = false
         updateNavIcon()
         restartWithTab(tab)
@@ -468,7 +481,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         private const val FADE_MS = 140L
         private const val CLOSE_DRAG_RATIO = 0.25f
         private const val CLOSE_ANIM_MS = 200L
-        private const val DOUBLE_BACK_MS = 2000L
+        private const val NAV_RESET_EXIT_MS = 2000L
         const val EXTRA_MAX_ITEMS = "com.peihua.selector.extra.EMBEDDED_MAX_ITEMS"
         const val EXTRA_MIME_TYPES = "com.peihua.selector.extra.EMBEDDED_MIME_TYPES"
     }

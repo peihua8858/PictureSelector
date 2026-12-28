@@ -146,6 +146,22 @@ open class PhotoVisualMedia : ActivityResultContract<PhotoVisualMediaRequest, Ur
             )
         }
 
+        /**
+         * 全屏系统选择器（[MediaStore.ACTION_PICK_IMAGES]）是否支持预选回显
+         * （[MediaStore.EXTRA_PICKER_PRE_SELECTION_URIS]）。
+         * 官方口径：API 36+，或 API 30+ 且 R Extensions >= 15。
+         * 该能力只在多选模式生效，能把既有选择以勾选态带入选择器，返回最终完整选择集。
+         */
+        @SuppressLint("ClassVerificationFailure", "NewApi")
+        @JvmStatic
+        internal fun isPickerPreSelectionSupported(): Boolean {
+            return if (Build.VERSION.SDK_INT >= 36) {
+                true
+            } else {
+                SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 15
+            }
+        }
+
         internal fun getVisualMimeType(input: VisualMediaType): String? {
             return when (input) {
                 is ImageOnly -> "image/*"

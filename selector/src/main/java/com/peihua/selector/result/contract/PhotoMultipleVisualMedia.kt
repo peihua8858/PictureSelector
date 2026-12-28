@@ -16,6 +16,7 @@ import com.peihua.selector.result.PhotoVisualMediaRequest
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.ACTION_SYSTEM_FALLBACK_PICK_IMAGES
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.getVisualMimeType
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isGmsPickerAvailable
+import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isPickerPreSelectionSupported
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isSystemFallbackPickerAvailable
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isSystemPickerAvailable
 import com.peihua.selector.selection.SelectedMediaStore
@@ -26,9 +27,10 @@ import com.peihua.selector.util.getClipDataUris
  * 多选合约：对宿主统一返回"最终完整、去重、不超限"的选择集合。
  *
  * 一档（嵌入式可选设备）拉起带勾选回显的宿主 Activity，其返回即净完整集合，直接透传；
- * 其余设备拉起系统选择器（每次无状态），按剩余名额收紧其上限，返回后在库内与
- * [PhotoVisualMediaRequest.selectedUris] 去重合并。名额用尽时任何模式都同步返回不弹窗
- * （autoMerge 开返回原集合，关返回空集合）。
+ * 二档（API 36+ 或 R Extensions >= 15 的系统选择器）传 [MediaStore.EXTRA_PICKER_PRE_SELECTION_URIS]
+ * 预选回显，选择器返回最终完整集合，整体替换；其余设备拉起系统选择器（每次无状态），
+ * 按剩余名额收紧其上限，返回后在库内与 [PhotoVisualMediaRequest.selectedUris] 去重合并。
+ * 名额用尽时任何模式都同步返回不弹窗（autoMerge 开返回原集合，关返回空集合）。
  *
  * @param autoMerge 关闭后行为退回旧版：直接返回本轮选择结果，由宿主自行合并。
  */
@@ -43,6 +45,8 @@ class PhotoMultipleVisualMedia(
 
     private var previousSelection: List<Uri> = emptyList()
     private var appliedTotal: Int = maxItems
+    // 本轮是否给系统选择器传了预选 URI：此时返回的是最终完整选择集（含取消勾选），须整体替换
+    private var preSelectionApplied = false
 
     /**
      * 本轮合并诊断（回调内、本次 launch 后读取有效；取消/非法结果时为 null）。
@@ -80,6 +84,7 @@ class PhotoMultipleVisualMedia(
         val total = resolveTotal(input)
         appliedTotal = total
         previousSelection = input.selectedUris.toList()
+        preSelectionApplied = false
         // 非嵌入式选择器看不到已有选择，用剩余名额做硬约束；嵌入式按总数（含预选）
         val remaining = (total - previousSelection.size).coerceAtLeast(1)
 
@@ -109,6 +114,18 @@ class PhotoMultipleVisualMedia(
                 // 只剩 1 个名额时不传上限，让选择器以默认的单选模式拉起
                 if (remaining > 1) {
                     putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, remaining)
+                }
+                // 预选回显（API 36+ 或 R Extensions >= 15）：把既有选择以勾选态带入选择器，
+                // 名额按总数收紧（预选计入上限，须 > 预选数）；不支持或单选模式时退回合并方案
+                if (remaining > 1 && previousSelection.isNotEmpty() &&
+                    isPickerPreSelectionSupported()
+                ) {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, total)
+                    putParcelableArrayListExtra(
+                        MediaStore.EXTRA_PICKER_PRE_SELECTION_URIS,
+                        ArrayList(previousSelection)
+                    )
+                    preSelectionApplied = true
                 }
             }
         } else if (isSystemFallbackPickerAvailable(context)) {
@@ -183,6 +200,14 @@ class PhotoMultipleVisualMedia(
         if (!autoMerge) {
             lastMergeReport = null
             return picked
+        }
+        if (preSelectionApplied) {
+            // 预选模式下系统选择器返回的是最终完整选择集（含用户取消勾选的预选项），
+            // 整体替换而非增量合并，否则被取消的项会残留在结果里
+            val store = SelectedMediaStore(appliedTotal)
+            store.replaceAll(picked)
+            lastMergeReport = reportOf(store.size, 0, 0)
+            return store.uris
         }
         if (previousSelection.isEmpty()) {
             lastMergeReport = reportOf(picked.size, 0, 0)
