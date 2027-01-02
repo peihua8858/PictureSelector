@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">PictureSelector</string>
+    <string name="merge_duplicates_dropped">%1$d duplicate image(s) were automatically skipped; %2$d of %3$d images selected</string>
 </resources>

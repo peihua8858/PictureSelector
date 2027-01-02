@@ -13,8 +13,8 @@ import androidx.annotation.CallSuper
 import com.peihua.selector.data.Selection
 import com.peihua.selector.photos.EmbeddedPhotoPickerHostActivity
 import com.peihua.selector.result.PhotoVisualMediaRequest
-import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.ACTION_SYSTEM_FALLBACK_PICK_IMAGES
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.getVisualMimeType
+import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.hasMediaReadPermission
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isGmsPickerAvailable
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isPickerPreSelectionSupported
 import com.peihua.selector.result.contract.PhotoVisualMedia.Companion.isSystemFallbackPickerAvailable
@@ -47,6 +47,8 @@ class PhotoMultipleVisualMedia(
     private var appliedTotal: Int = maxItems
     // 本轮是否给系统选择器传了预选 URI：此时返回的是最终完整选择集（含取消勾选），须整体替换
     private var preSelectionApplied = false
+    // 自定义视图页同样恢复勾选并返回最终完整集合（仅 clipData 通道），须整体替换
+    private var customUiApplied = false
 
     /**
      * 本轮合并诊断（回调内、本次 launch 后读取有效；取消/非法结果时为 null）。
@@ -85,10 +87,18 @@ class PhotoMultipleVisualMedia(
         appliedTotal = total
         previousSelection = input.selectedUris.toList()
         preSelectionApplied = false
+        customUiApplied = false
         // 非嵌入式选择器看不到已有选择，用剩余名额做硬约束；嵌入式按总数（含预选）
         val remaining = (total - previousSelection.size).coerceAtLeast(1)
 
-        return if (EmbeddedPhotoPickerCompat.isAvailable()) {
+        return if (input.isForceCustomUi && hasMediaReadPermission(context)) {
+            customUiApplied = true
+            PhotoVisualMedia.createCustomIntent(context, input).apply {
+                // 自定义页恢复勾选且旧项计入上限，这里传总数而非剩余名额；
+                // 上限须 >1，为 1 时保持自定义页默认单选
+                if (total > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, total)
+            }
+        } else if (EmbeddedPhotoPickerCompat.isAvailable()) {
             // 一档：嵌入式选择器，支持 setPreSelectedUris 勾选回显
             Intent(context, EmbeddedPhotoPickerHostActivity::class.java).apply {
                 putExtra(EmbeddedPhotoPickerHostActivity.EXTRA_MAX_ITEMS, total)
@@ -150,6 +160,9 @@ class PhotoMultipleVisualMedia(
             // and 13 without the SDK extension that includes the Photo Picker, rely on the
             // ACTION_OPEN_DOCUMENT intent
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                // 与 Jetpack OpenMultipleDocuments 对齐：缺少 OPENABLE 类别时，
+                // 个别 OEM 文件应用会解析到不支持多选的入口
+                addCategory(Intent.CATEGORY_OPENABLE)
                 type = getVisualMimeType(input.mediaType)
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
 
@@ -201,8 +214,8 @@ class PhotoMultipleVisualMedia(
             lastMergeReport = null
             return picked
         }
-        if (preSelectionApplied) {
-            // 预选模式下系统选择器返回的是最终完整选择集（含用户取消勾选的预选项），
+        if (preSelectionApplied || customUiApplied) {
+            // 预选模式/自定义视图页返回的是最终完整选择集（含用户取消勾选的预选项），
             // 整体替换而非增量合并，否则被取消的项会残留在结果里
             val store = SelectedMediaStore(appliedTotal)
             store.replaceAll(picked)

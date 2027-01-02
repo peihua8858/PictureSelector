@@ -158,13 +158,8 @@ class Selection {
         val bundle = intent.extras
         dLog { "selectedUris: ${bundle}" }
         bundle?.apply {
-            val selectedUris =
-                getParcelableArrayListCompat(PhotoVisualMedia.EXTRA_SELECTED_PICK_IMAGES, Uri::class.java)
-            selectedUris.forEach {
-                mSelectedItems[it] = Item.EMPTY
-            }
-            dLog { "selectedUris: ${selectedUris.joinToString(",")}" }
-            updateSelectionAllowed()
+            // 必须先解析上限再恢复勾选：否则恢复旧项时 maxSelectionLimit 还是默认 1，
+            // isSelectionAllowed 被错误置 false 且不会再刷新，导致带已选项进入后无法继续勾选
             val isExtraPickImagesMaxSet = containsKey(PhotoVisualMedia.EXTRA_PICK_IMAGES_MAX)
             // Check EXTRA_PICK_IMAGES_MAX value only if the flag is set.
             if (isExtraPickImagesMaxSet) {
@@ -180,6 +175,13 @@ class Selection {
                 mSelectMultiple = true
                 maxSelectionLimit = extraMax
             }
+            val selectedUris =
+                getParcelableArrayListCompat(PhotoVisualMedia.EXTRA_SELECTED_PICK_IMAGES, Uri::class.java)
+            selectedUris.forEach {
+                mSelectedItems[it] = Item.EMPTY
+            }
+            dLog { "selectedUris: ${selectedUris.joinToString(",")}" }
+            updateSelectionAllowed()
         }
     }
 

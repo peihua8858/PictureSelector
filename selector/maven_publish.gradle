@@ -1,8 +1,8 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 apply plugin: 'maven-publish'
 def isRelease = false
-def mavenUrl = "http://1.1.1.1:8989/repository/globalegrow/"
-def mavenUrlSnapshot = "http://1.1.1.1:8989/repository/globalegrow-snapshot/"
+def mavenUrl = "http://localhost:8989/repository/globalegrow/"
+def mavenUrlSnapshot = "http://localhost:8989/repository/globalegrow-snapshot/"
 def mavenUserName = "longxl"
 def mavenPwd = "longxl123"
 def sdkVersionName = isRelease ? version : version + "-SNAPSHOT"

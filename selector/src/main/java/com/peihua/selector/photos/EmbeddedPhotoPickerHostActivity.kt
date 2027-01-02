@@ -71,6 +71,15 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
     private var sessionBaseline: Set<String> = emptySet()
     // 宿主"查看已选"覆盖层主动发起的取消，不算进入相册子页的信号
     private val hostRevoked = HashSet<String>()
+    // 兼容运行时（鸿蒙卓易通）的选框服务可能绑得上却永远开不出会话、也不报错误：
+    // 超时后直接取消返回，合约层按既有规则降级
+    private val openTimeout = Runnable {
+        if (!isFinishing && pickerView != null && session == null) {
+            Log.e(TAG, "embedded picker session open timeout")
+            setResult(RESULT_CANCELED)
+            finish()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,7 +141,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         // 无返回回调、触摸也不经过宿主，"进子页变箭头/无选择返回/切 Tab 状态保留"
         // 都无法可靠实现；Photos 单网格下勾选回显与关闭路径全部确定。
         // 恢复相册入口时删除此行即可
-        tabLayout.visibility = View.GONE
+//        tabLayout.visibility = View.GONE
         tabLayout.setSelectedTabIndicator(R.drawable.picker_tab_indicator)
         tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
@@ -225,7 +234,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         // 无法观测选框内部导航：进入相册子页但还没勾选任何图片时图标仍是 X，
         // 但按键行为不受影响（仍是"先返回相册列表"，见 onNavigateUpRequested）
         toolbar.setNavigationIcon(
-            if (inAlbumDetail) R.drawable.picker_ic_arrow_back else R.drawable.picker_ic_close
+           /* if (inAlbumDetail) */R.drawable.picker_ic_arrow_back/* else R.drawable.picker_ic_close*/
         )
     }
 
@@ -271,12 +280,15 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
                 override fun onSessionOpened(opened: EmbeddedPhotoPickerSession) {
                     if (stale()) return
                     session = opened
+                    Log.d(TAG, "embedded picker session opened")
+                    container.removeCallbacks(openTimeout)
                     container.animate().cancel()
                     container.animate().alpha(1f).setDuration(FADE_MS).start()
                 }
 
                 override fun onSessionError(error: Throwable) {
                     if (stale()) return
+                    container.removeCallbacks(openTimeout)
                     Log.e(TAG, "embedded picker session error", error)
                     setResult(RESULT_CANCELED)
                     finish()
@@ -304,6 +316,8 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         )
         view.setProvider(EmbeddedPhotoPickerProviderFactory.create(this))
         view.setEmbeddedPhotoPickerFeatureInfo(buildFeatureInfo(launchTab))
+        container.removeCallbacks(openTimeout)
+        container.postDelayed(openTimeout, SESSION_TIMEOUT_MS)
     }
 
     /**
@@ -376,9 +390,10 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
             .setOrderedSelection(true)
             // 以当前净选集做预选，保证切 Tab 重建后勾选回显连续
             .setPreSelectedUris(ordered.values.toList())
-            // 收起形态：只出网格与勾选，顶部栏与底部按钮条由本页自绘
-            .setPickerLaunchedInExpandedState(false)
+            // 收起形态：只出网格与勾选，顶部栏与底部按钮条由本页自绘；
+            // 兼容运行时缺该 API 时反射跳过，选框以展开形态拉起（自带顶栏）
             .apply {
+                EmbeddedPhotoPickerCompat.setLaunchedInExpandedState(this, false)
                 if (!mimes.isNullOrEmpty()) setMimeTypes(mimes)
                 // 收起态网格默认不滚动，须显式打开选框服务的滚动开关
                 EmbeddedPhotoPickerCompat.enableCollapsedModeScrolling(this)
@@ -429,6 +444,9 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::container.isInitialized) {
+            container.removeCallbacks(openTimeout)
+        }
         try {
             session?.close()
         } catch (_: Throwable) {
@@ -482,6 +500,7 @@ class EmbeddedPhotoPickerHostActivity : AppCompatActivity() {
         private const val CLOSE_DRAG_RATIO = 0.25f
         private const val CLOSE_ANIM_MS = 200L
         private const val NAV_RESET_EXIT_MS = 2000L
+        private const val SESSION_TIMEOUT_MS = 8000L
         const val EXTRA_MAX_ITEMS = "com.peihua.selector.extra.EMBEDDED_MAX_ITEMS"
         const val EXTRA_MIME_TYPES = "com.peihua.selector.extra.EMBEDDED_MIME_TYPES"
     }

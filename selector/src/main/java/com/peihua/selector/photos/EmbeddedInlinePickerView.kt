@@ -87,8 +87,9 @@ class EmbeddedInlinePickerView @JvmOverloads constructor(
             .setMaxSelectionLimit(maxItems)
             .setOrderedSelection(true)
             .setPreSelectedUris(preSelected)
-            .setPickerLaunchedInExpandedState(expanded)
             .apply {
+                // 兼容运行时（鸿蒙卓易通等）旧版选框框架无此方法，直调会 NoSuchMethodError
+                EmbeddedPhotoPickerCompat.setLaunchedInExpandedState(this, expanded)
                 if (!mimeTypes.isNullOrEmpty()) setMimeTypes(mimeTypes)
                 // 收起态网格默认不滚动，须显式打开选框服务的滚动开关
                 EmbeddedPhotoPickerCompat.enableCollapsedModeScrolling(this)

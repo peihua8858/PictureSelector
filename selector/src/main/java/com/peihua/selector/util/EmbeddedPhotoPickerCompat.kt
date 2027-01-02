@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.os.ext.SdkExtensions
 import android.widget.photopicker.EmbeddedPhotoPickerFeatureInfo
+import java.io.File
+import java.util.Locale
 
 /**
  * 嵌入式图片选择器的运行时能力判断。
@@ -15,10 +17,43 @@ object EmbeddedPhotoPickerCompat {
     private const val FRAMEWORK_PROVIDER_FACTORY =
         "android.widget.photopicker.EmbeddedPhotoPickerProviderFactory"
 
+    // 宿主侧熔断：宿主按自己的渠道分流强制关闭一档时置 true。
+    @Volatile
+    private var forceDisabled = false
+
+    @JvmStatic
+    fun setForceDisabled(disabled: Boolean) {
+        forceDisabled = disabled
+    }
+
+    // 安卓兼容容器（鸿蒙卓易通/出境易等）特征：这类容器不支持嵌入式选框的
+    // 子 Surface 合成（会话能开但一帧像素都合不出来），必须整体退回二档。
+    // 业界通行的识别法是读 /proc/self/cgroup 查容器引擎关键字
+    // （卓易通基于华为自研 iSulad，无需任何权限）。
+    private val CONTAINER_MARKERS =
+        arrayOf("isulad", "/lxc/", "zhuoyi", "com.huawei.zhuoyitong")
+
+    @Volatile
+    private var containerVerdict: Boolean? = null
+
+    /** 当前进程是否运行在安卓兼容容器内（结果进程内缓存）。 */
+    @JvmStatic
+    fun isRunningInCompatContainer(): Boolean {
+        containerVerdict?.let { return it }
+        val verdict = try {
+            val text = File("/proc/self/cgroup").readText().lowercase(Locale.ROOT)
+            CONTAINER_MARKERS.any { text.contains(it) }
+        } catch (_: Throwable) {
+            false
+        }
+        containerVerdict = verdict
+        return verdict
+    }
+
     @JvmStatic
     @SuppressLint("NewApi", "ClassVerificationFailure")
     fun isAvailable(): Boolean {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && try {
+        return !(forceDisabled || isRunningInCompatContainer()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && try {
             Class.forName(FRAMEWORK_PROVIDER_FACTORY)
             Build.VERSION.SDK_INT >= 36 || SdkExtensions.getExtensionVersion(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) >= 15
         } catch (_: Throwable) {
@@ -45,6 +80,25 @@ object EmbeddedPhotoPickerCompat {
     }
 
     /**
+     * 初始展开/收起形态。部分厂商兼容运行时（如鸿蒙卓易通）的选框框架 jar
+     * 是旧快照：类存在、扩展号达标，但没有 setPickerLaunchedInExpandedState，
+     * 直调抛 NoSuchMethodError，故反射调用；缺失时静默忽略（默认以展开形态拉起）。
+     */
+    @JvmStatic
+    @SuppressLint("NewApi", "ClassVerificationFailure")
+    fun setLaunchedInExpandedState(
+        builder: EmbeddedPhotoPickerFeatureInfo.Builder,
+        expanded: Boolean
+    ) {
+        try {
+            builder.javaClass
+                .getMethod("setPickerLaunchedInExpandedState", java.lang.Boolean.TYPE)
+                .invoke(builder, expanded)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
      * 指定选框初始落地的 Tab。常量值照抄 android-37.1 的
      * EmbeddedPhotoPickerFeatureInfo（TAB_ALBUMS=0 / TAB_IMAGES=1）。
      */
@@ -61,7 +115,7 @@ object EmbeddedPhotoPickerCompat {
     fun setLaunchTab(builder: EmbeddedPhotoPickerFeatureInfo.Builder, tab: Int) {
         try {
             builder.javaClass
-                .getMethod("setLaunchTab", java.lang.Integer.TYPE)
+                .getMethod("setLaunchTab", Integer.TYPE)
                 .invoke(builder, tab)
         } catch (_: Throwable) {
         }

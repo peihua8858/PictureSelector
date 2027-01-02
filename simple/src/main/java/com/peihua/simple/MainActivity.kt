@@ -53,6 +53,7 @@ import com.fz.common.file.copyToFile
 import com.fz.common.file.createFileName
 import com.fz.common.text.isNonEmpty
 import com.fz.common.utils.getParcelableArrayListExtraCompat
+import com.fz.common.utils.isTiramisu
 import com.fz.common.utils.toString
 import com.fz.imageloader.ImageLoader
 import com.fz.imageloader.glide.ImageGlideFetcher
@@ -80,14 +81,14 @@ class MainActivity : ComponentActivity() {
     }
     val multiSelectPhotoRequest by lazy {
         PhotoVisualMediaRequestBuilder(PhotoVisualMedia.ImageAndVideo)
-            .setForceCustomUi(false)
+            .setForceCustomUi(!isTiramisu)
             .setMaxItemCount(10)
             .setMediaType(PhotoVisualMedia.MultipleMimeType("image/jpeg", "image/png"))
             .setShowGif(false)
     }
     val singleSelectPhotoRequest by lazy {
         PhotoVisualMediaRequestBuilder(PhotoVisualMedia.ImageAndVideo)
-            .setForceCustomUi(true)
+            .setForceCustomUi(!isTiramisu)
             .setShowGif(false)
     }
     val cropPhotoRequest by lazy {
@@ -109,7 +110,12 @@ class MainActivity : ComponentActivity() {
                 if (r.duplicatesDropped > 0) {
                     Toast.makeText(
                         this,
-                        "有 ${r.duplicatesDropped} 张是已选过的，已自动去重；当前已选 ${r.finalCount}/$MAX_MULTI_SELECT",
+                        getString(
+                            R.string.merge_duplicates_dropped,
+                            r.duplicatesDropped,
+                            r.finalCount,
+                            MAX_MULTI_SELECT
+                        ),
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -402,6 +408,27 @@ class MainActivity : ComponentActivity() {
                         .setSelectedUris(selectUrisState.value.toArrayList())
                         .build()
                 )
+            })
+        Text(
+            text = "多选相册（禁用一档·系统选择器对照）",
+            color = Color.White,
+            fontSize = 20.sp,
+            modifier = Modifier.clickable {
+                if (remaining <= 0) {
+                    showToast("最多选择${MAX_MULTI_SELECT}张，请先删除部分图片")
+                    return@clickable
+                }
+                // launch 内 createIntent 是同步执行，包一层开关即可影响本轮路由
+                EmbeddedPhotoPickerCompat.setForceDisabled(true)
+                try {
+                    launchMultipleImage.launch(
+                        multiSelectPhotoRequest
+                            .setSelectedUris(selectUrisState.value.toArrayList())
+                            .build()
+                    )
+                } finally {
+                    EmbeddedPhotoPickerCompat.setForceDisabled(false)
+                }
             })
         Text(
             text = "裁剪图片",

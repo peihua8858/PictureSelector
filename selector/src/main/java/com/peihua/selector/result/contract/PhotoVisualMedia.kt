@@ -304,9 +304,7 @@ open class PhotoVisualMedia : ActivityResultContract<PhotoVisualMediaRequest, Ur
     @CallSuper
     override fun createIntent(context: Context, input: PhotoVisualMediaRequest): Intent {
         // Check if Photo Picker is available on the device
-        return if ((input.isForceCustomUi || input.mediaType is MultipleMimeType) &&
-            hasMediaReadPermission(context)
-        ) {
+        return if (input.isForceCustomUi && hasMediaReadPermission(context)) {
             createCustomIntent(context, input)
         }else if (isSystemPickerAvailable()) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply {
